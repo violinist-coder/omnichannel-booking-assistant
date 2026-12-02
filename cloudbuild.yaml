@@ -78,7 +78,7 @@ steps:
         docker image inspect --format '{{index .RepoDigests 0}}' "$$image" > .release-image
 
   - id: release
-    name: gcr.io/google.com/cloudsdktool/google-cloud-cli:stable
+    name: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
     entrypoint: bash
     env:
       - RELEASE_PROJECT=$PROJECT_ID
@@ -92,9 +92,8 @@ steps:
     args:
       - -ceu
       - |
-        python="$$(gcloud info --format='value(basic.python_location)')"
-        "$$python" -m unittest discover -s deployments/gcp -p 'test_*.py'
-        "$$python" deployments/gcp/release.py
+        python3 -m unittest discover -s deployments/gcp -p 'test_*.py'
+        python3 deployments/gcp/release.py
 
 options:
   logging: CLOUD_LOGGING_ONLY
