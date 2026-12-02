@@ -67,7 +67,8 @@ func (s *Service) WhatsAppStatus(ctx context.Context, reference, rawPhone, state
 			// Persist recoverable work before enqueueing. A Cloud Tasks outage
 			// must leave fallback visible to the periodic recovery worker.
 			prepareWhatsAppFallback(event, row, s.now())
-		} else if (state == "delivered" || state == "read") && row.State == "retryable_rejection" && row.Outcome == "rejected_whatsapp" {
+		} else if (state == "delivered" || state == "read") && row.State == "retryable_rejection" &&
+			(row.Outcome == "rejected_whatsapp" || (event.Notice.Purpose == ReviewRequest && row.Outcome == "deferred_telegram_account")) {
 			// A later delivery receipt supersedes the earlier failure until a
 			// fallback send intent has been committed.
 			row.State, row.Outcome = "done", "accepted_whatsapp"

@@ -29,7 +29,7 @@ steps:
       - --project=test-project
 
   - id: test
-    name: golang:1.27.3
+    name: golang:1.27.4
     entrypoint: bash
     env:
       - FIRESTORE_EMULATOR_HOST=firestore:8200
@@ -135,6 +135,8 @@ images:
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  machineType: E2_HIGHCPU_8
+  # Only E2_STANDARD_2 in the default pool is eligible for free build minutes.
+  # The allowance is shared by billing account and is not a spending cap.
+  machineType: E2_STANDARD_2
 
 timeout: 1200s

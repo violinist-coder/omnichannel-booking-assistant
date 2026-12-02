@@ -22,7 +22,11 @@ func (c *Client) SendBookingTemplateWithReference(ctx context.Context, to, name,
 		}
 		params = append(params, map[string]string{"type": "text", "text": value})
 	}
-	payload := map[string]any{"messaging_product": "whatsapp", "to": to, "type": "template", "template": map[string]any{"name": name, "language": map[string]string{"code": lang}, "components": []any{map[string]any{"type": "body", "parameters": params}}}}
+	template := map[string]any{"name": name, "language": map[string]string{"code": lang}}
+	if len(params) > 0 {
+		template["components"] = []any{map[string]any{"type": "body", "parameters": params}}
+	}
+	payload := map[string]any{"messaging_product": "whatsapp", "to": to, "type": "template", "template": template}
 	if reference != "" {
 		payload["biz_opaque_callback_data"] = reference
 	}

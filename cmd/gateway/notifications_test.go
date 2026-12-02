@@ -2,15 +2,163 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/aramyants/omnichannel-booking-assistant/internal/adapters/messaging/telegram"
-	"github.com/aramyants/omnichannel-booking-assistant/internal/application/notifications"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aramyants/omnichannel-booking-assistant/internal/adapters/messaging/meta"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/adapters/messaging/smsgate"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/adapters/messaging/telegram"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/adapters/persistence/memory"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/application/appointmentmessage"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/application/notifications"
+	"github.com/aramyants/omnichannel-booking-assistant/internal/domain/booking"
 )
+
+func TestNativeBookingConfirmationSendsPlainTextSMS(t *testing.T) {
+	const phone = "+12025550123"
+	const eventID = "test-booking-created"
+	messageID := nativeSMSMessageID(eventID, phone)
+	texts := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/3rdparty/v1/messages" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("unexpected SMSGate request: %s %s %s", r.Method, r.URL.Path, r.Header.Get("Content-Type"))
+		}
+		var payload struct {
+			ID                 string
+			TextMessage        struct{ Text string }
+			PhoneNumbers       []string
+			DeviceID           string
+			SIMNumber          int
+			ValidUntil         time.Time
+			Priority           int
+			WithDeliveryReport bool
+		}
+		// Only the SMSGate text envelope is valid here, including inside
+		// textMessage. Reject MMS, binary data, attachments and other fields.
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if payload.ID != messageID || !slices.Equal(payload.PhoneNumbers, []string{phone}) ||
+			payload.DeviceID != "test-device" || payload.SIMNumber != 1 || !payload.WithDeliveryReport {
+			t.Error("SMS did not target the configured device, SIM and single customer")
+		}
+		texts <- payload.TextMessage.Text
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(smsgate.Status{ID: messageID, State: smsgate.Pending})
+	}))
+	defer server.Close()
+	client, err := smsgate.NewClient(smsgate.Config{APIBaseURL: server.URL + "/3rdparty/v1", Username: "local", Password: "local", DeviceID: "test-device", SIMNumber: 1}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.New()
+	key := notifications.Key("record", "123456789")
+	if err := store.TransactNotifications(t.Context(), []string{key}, func(rows map[string]*notifications.Entry) error {
+		*rows[key] = notifications.Entry{Kind: "record", CalendarID: "4f9dede7-2d99-4e35-ac51-9783499854cb", CalendarPhone: phone}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	location := time.FixedZone("Yerevan", 4*60*60)
+	const address = "Мясникяна 1/6"
+	sender := nativeNotificationSender{store: store, sms: client, location: location, bookingURL: "https://book.motionconcept.rest",
+		renderer: appointmentmessage.New(appointmentmessage.Business{Address: appointmentmessage.LocalizedText{Russian: address}, Phone: "+37494768067"}, location)}
+	start := time.Now().Add(24 * time.Hour)
+	notice := notifications.Notice{ID: eventID, Purpose: notifications.BookingCreated, Snapshot: notifications.Snapshot{Phone: phone, Booking: booking.Booking{
+		ExternalID: "123456789", CustomerName: "Анна Иванова", StaffName: "Мира", ServiceNames: []string{"Массаж"},
+		Status: booking.StatusConfirmed, StartsAt: start, Duration: time.Hour,
+	}}}
+	if _, err := sender.SendNotification(t.Context(), notifications.Target{Channel: notifications.SMS, Address: phone}, notice, "ru"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sms := <-texts:
+		for _, want := range []string{"Анна", "Мира", address, start.In(location).Format("15:04"), "парк"} {
+			if !strings.Contains(strings.ToLower(sms), strings.ToLower(want)) {
+				t.Errorf("confirmation SMS missing %q: %q", want, sms)
+			}
+		}
+		for _, link := range []string{"://", "www.", "t.me/", "/calendar/", "book.motionconcept.rest"} {
+			if strings.Contains(strings.ToLower(sms), link) {
+				t.Errorf("link in plain confirmation SMS: %q", sms)
+			}
+		}
+	default:
+		t.Fatal("no outbound SMS received at the local gateway")
+	}
+}
+
+func TestWhatsAppBookingTemplateParking(t *testing.T) {
+	type parameter struct{ Type, Text string }
+	type component struct {
+		Type       string
+		Parameters []parameter
+	}
+	requests := make(chan []component, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Template struct{ Components []component }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- payload.Template.Components
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	wa, err := meta.NewClient("test-token", "test-phone", meta.WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := nativeNotificationSender{wa: wa, location: time.FixedZone("Yerevan", 4*60*60)}
+	target := notifications.Target{Channel: notifications.WhatsApp, Address: "15550000000", TemplateID: "booking_update"}
+	snapshot := notifications.Snapshot{Booking: booking.Booking{
+		StartsAt: time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC), ServiceNames: []string{"Massage"}, StaffName: "Ani",
+	}}
+	for _, tc := range []struct {
+		lang    string
+		purpose notifications.Purpose
+		status  string
+	}{
+		{"ru", notifications.BookingCreated, "Ваша запись подтверждена. У нас есть парковка. Пожалуйста, позвоните нам перед приездом — мы откроем для вас шлагбаум."},
+		{"en", notifications.BookingCreated, "Your booking is confirmed. Parking is available at the studio. Please call us before you arrive so we can open the gate for you."},
+		{"hy", notifications.BookingCreated, "Ձեր ամրագրումը հաստատված է։ Ստուդիան ունի կայանատեղի։ Խնդրում ենք նախքան ժամանելը զանգահարել մեզ, որպեսզի բացենք ուղեփակոցը։"},
+		{"ru", notifications.BookingChanged, "Ваша запись изменена"},
+		{"en", notifications.BookingCancelled, "Your booking has been cancelled"},
+	} {
+		t.Run(string(tc.purpose)+"/"+tc.lang, func(t *testing.T) {
+			notice := notifications.Notice{ID: "event", Snapshot: snapshot, Purpose: tc.purpose}
+			if _, err := sender.SendNotification(t.Context(), target, notice, tc.lang); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case components := <-requests:
+				if len(components) != 1 || components[0].Type != "body" || len(components[0].Parameters) != 3 {
+					t.Fatalf("unexpected template components: %+v", components)
+				}
+				for i, want := range []string{tc.status, "19.11.2026 · 14:00", "Massage · Ani"} {
+					if p := components[0].Parameters[i]; p.Type != "text" || p.Text != want {
+						t.Errorf("parameter %d = %+v, want text %q", i+1, p, want)
+					}
+				}
+			default:
+				t.Fatal("WhatsApp template was not sent")
+			}
+		})
+	}
+}
 
 func TestTelegramStaffAlertRetriesOnlyDefiniteRejections(t *testing.T) {
 	for _, test := range []struct {

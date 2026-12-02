@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aramyants/omnichannel-booking-assistant/internal/domain/messaging"
@@ -170,9 +171,8 @@ func (c *Client) SendWhatsApp(ctx context.Context, msg messaging.Outgoing) error
 	}
 	msg.Links = nil
 
-	if len(msg.Choices) > 0 {
-		chunks := textChunks(msg.Text, 1024)
-		for i, chunk := range chunks[:len(chunks)-1] {
+	if payload, preceding := whatsAppInteractive(msg); payload != nil {
+		for i, chunk := range preceding {
 			if err := c.SendWhatsApp(ctx, messaging.Outgoing{Provider: msg.Provider, ExternalThreadID: msg.ExternalThreadID, Text: chunk}); err != nil {
 				if i > 0 {
 					return fmt.Errorf("%w: partial reply: %w", messaging.ErrDeliveryUncertain, err)
@@ -180,13 +180,16 @@ func (c *Client) SendWhatsApp(ctx context.Context, msg messaging.Outgoing) error
 				return err
 			}
 		}
-		msg.Text = chunks[len(chunks)-1]
-		if payload := whatsAppInteractive(msg); payload != nil {
-			err := c.post(ctx, c.phoneNumberID+"/messages", payload)
-			if err != nil && len(chunks) > 1 {
-				return fmt.Errorf("%w: partial reply: %w", messaging.ErrDeliveryUncertain, err)
-			}
-			return err
+		err := c.post(ctx, c.phoneNumberID+"/messages", payload)
+		if err != nil && len(preceding) > 0 {
+			return fmt.Errorf("%w: partial reply: %w", messaging.ErrDeliveryUncertain, err)
+		}
+		return err
+	}
+	// When no choice fits a native row, clients can still reply with its name.
+	for _, choice := range msg.Choices {
+		if !strings.Contains(msg.Text, choice.Label) {
+			msg.Text += "\n• " + choice.Label
 		}
 	}
 	if chunks := textChunks(msg.Text, 4096); len(chunks) > 1 {

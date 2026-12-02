@@ -135,7 +135,7 @@ func TestConfirmingBooksTheAppointment(t *testing.T) {
 		t.Errorf("model calls = %d, want no paraphrasing call after booking", model.calls)
 	}
 	output := sender.sent[len(sender.sent)-1].Text
-	for _, want := range []string{"Ձեր ամրագրումը հաստատված է", "Women's haircut", "Mariam", "998877"} {
+	for _, want := range []string{"Ձեր ամրագրումը հաստատված է", "Women's haircut", "Mariam", "998877", "Ստուդիան ունի կայանատեղի։ Խնդրում ենք նախքան ժամանելը զանգահարել մեզ, որպեսզի բացենք ուղեփակոցը։"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("confirmation does not contain %q: %s", want, output)
 		}

@@ -26,6 +26,11 @@ import (
 
 const storageKey = "telegram_studio_account"
 
+// RejectionReason is safe to log. Provider errors may contain recipient data.
+type RejectionReason string
+
+func (r RejectionReason) Error() string { return string(r) }
+
 type Config struct {
 	AppID                    int
 	AppHash, Phone, Username string
@@ -179,7 +184,7 @@ func (s storage) StoreSession(ctx context.Context, raw []byte) error {
 func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, error) {
 	phone, err := customer.NormalizePhone(phone)
 	if err != nil || phone == c.config.Phone || strings.TrimSpace(text) == "" || len(text) > 12000 || noticeID == "" {
-		return true, errors.New("invalid studio notification recipient")
+		return true, RejectionReason("invalid_recipient")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
@@ -189,17 +194,17 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 	err = c.repo.TransactNotifications(ctx, []string{storageKey}, func(rows map[string]*notifications.Entry) error {
 		row := rows[storageKey]
 		if len(row.SessionCiphertext) == 0 {
-			return errors.New("studio account not connected")
+			return RejectionReason("session_missing")
 		}
 		if row.LeaseUntil.After(now) {
-			return notifications.ErrBusy
+			return &notifications.RetryAfterError{After: row.LeaseUntil.Sub(now), Reason: "account_busy"}
 		}
 		wait = row.NextLookupAt.Sub(now)
 		if wait < 0 {
 			wait = 0
 		}
 		if wait > 10*time.Second {
-			return errors.New("studio account cooling down")
+			return &notifications.RetryAfterError{After: wait, Reason: "account_cooldown"}
 		}
 		row.LeaseOwner = owner
 		row.LeaseUntil = now.Add(time.Minute)
@@ -207,7 +212,12 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 		return nil
 	})
 	if err != nil {
-		return true, errors.New("studio account temporarily unavailable")
+		var reason RejectionReason
+		var retry *notifications.RetryAfterError
+		if errors.As(err, &reason) || errors.As(err, &retry) {
+			return true, err
+		}
+		return true, &notifications.RetryAfterError{After: time.Minute, Reason: "account_storage_unavailable"}
 	}
 	defer func() {
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -224,14 +234,14 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return true, ctx.Err()
+			return true, &notifications.RetryAfterError{After: time.Minute, Reason: "lookup_interrupted"}
 		case <-timer.C:
 		}
 	}
 	store := storage{client: c, owner: owner}
 	// Loading first prevents accidentally creating a fresh unauthorized session.
 	if _, err = store.LoadSession(ctx); err != nil {
-		return true, errors.New("studio session unavailable")
+		return true, &notifications.RetryAfterError{After: time.Minute, Reason: "session_unavailable"}
 	}
 	client := telegram.NewClient(c.config.AppID, c.config.AppHash, telegram.Options{SessionStorage: store, NoUpdates: true, Device: telegram.DeviceConfig{DeviceModel: "E-Motion booking notifications", SystemVersion: "Cloud booking worker", AppVersion: "1.0", SystemLangCode: "en", LangCode: "en"}})
 	attempted, accepted, rejected := false, false, true
@@ -241,7 +251,7 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 			return e
 		}
 		if own.Bot || "+"+strings.TrimPrefix(own.Phone, "+") != c.config.Phone || !strings.EqualFold(own.Username, c.config.Username) {
-			return errors.New("studio account identity mismatch")
+			return RejectionReason("account_identity_mismatch")
 		}
 		resolved, e := client.API().ContactsResolvePhone(ctx, strings.TrimPrefix(phone, "+"))
 		if e != nil {
@@ -249,17 +259,20 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 		}
 		peer, e := resolvedUser(resolved, own.ID)
 		if e != nil {
-			return e
+			return RejectionReason("recipient_unavailable")
 		}
 		if e := cabinet.RecordTelegramResolution(ctx, c.repo, strconv.FormatInt(peer.UserID, 10), phone, time.Now().UTC()); e != nil {
 			return errors.New("telegram customer identity could not be recorded")
 		}
 		requirements, e := client.API().UsersGetRequirementsToContact(ctx, []tg.InputUserClass{&tg.InputUser{UserID: peer.UserID, AccessHash: peer.AccessHash}})
-		if e != nil || len(requirements) != 1 {
-			return errors.New("telegram contact requirements unavailable")
+		if e != nil {
+			return e
+		}
+		if len(requirements) != 1 {
+			return RejectionReason("contact_requirements_unknown")
 		}
 		if _, ok := requirements[0].(*tg.RequirementToContactEmpty); !ok {
-			return errors.New("telegram recipient requires paid or restricted contact")
+			return RejectionReason("recipient_contact_restricted")
 		}
 		attempted = true
 		rejected = false
@@ -291,10 +304,30 @@ func (c *Client) Send(ctx context.Context, phone, text, noticeID string) (bool, 
 			return nil
 		})
 	}
-	if !attempted || rejected {
-		return true, errors.New("telegram studio route could not accept this notice")
+	return classifySendFailure(err, attempted, rejected)
+}
+
+func classifySendFailure(err error, attempted, rejected bool) (bool, error) {
+	if attempted && !rejected {
+		return false, errors.New("telegram studio send outcome uncertain")
 	}
-	return false, errors.New("telegram studio send outcome uncertain")
+	if delay, ok := tgerr.AsFloodWait(err); ok {
+		return true, &notifications.RetryAfterError{After: delay, Reason: "account_flood_wait"}
+	}
+	var reason RejectionReason
+	if errors.As(err, &reason) {
+		return true, reason
+	}
+	if tgerr.Is(err, "PHONE_NOT_OCCUPIED", "PHONE_NUMBER_UNOCCUPIED", "USER_PRIVACY_RESTRICTED", "USER_IS_BLOCKED", "INPUT_USER_DEACTIVATED", "USER_DEACTIVATED", "USER_NOT_MUTUAL_CONTACT") {
+		return true, RejectionReason("recipient_unavailable")
+	}
+	if rpc, ok := tgerr.As(err); ok && rpc.Code >= 400 && rpc.Code < 500 {
+		return true, RejectionReason("telegram_rpc_rejected")
+	}
+	if !attempted {
+		return true, &notifications.RetryAfterError{After: time.Minute, Reason: "telegram_presend_unavailable"}
+	}
+	return true, RejectionReason("telegram_send_rejected")
 }
 
 func randomID(noticeID, phone string) int64 {

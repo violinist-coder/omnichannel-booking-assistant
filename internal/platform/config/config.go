@@ -83,6 +83,7 @@ type Notifications struct {
 	SMS                    SMSGate
 	SMSPermissionSince     time.Time
 	ManualPermissionSince  time.Time
+	ReviewRequestsSince    time.Time
 }
 
 // SMSGate credentials are supplied as one Secret Manager binding.
@@ -520,6 +521,13 @@ func Load() (Config, error) {
 	cfg.Notifications.WebhookSecret = getenv("ALTEGIO_WEBHOOK_SECRET", "")
 	cfg.Notifications.WhatsAppTemplates = map[string]string{}
 	cfg.Notifications.NativeLanguage = getenv("NATIVE_NOTIFICATION_LANGUAGE", "en")
+	if raw := getenv("POSTVISIT_REVIEWS_SINCE", ""); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			errs = append(errs, errors.New("POSTVISIT_REVIEWS_SINCE must be a fixed RFC3339 activation time"))
+		}
+		cfg.Notifications.ReviewRequestsSince = parsed
+	}
 	if raw := getenv("MANUAL_BOOKING_NOTICES_SINCE", ""); raw != "" {
 		parsed, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
@@ -553,7 +561,7 @@ func Load() (Config, error) {
 		}
 		for key, name := range cfg.Notifications.WhatsAppTemplates {
 			purpose, lang, ok := strings.Cut(key, ":")
-			if !ok || (purpose != "booking_created" && purpose != "booking_changed" && purpose != "booking_cancelled") || (lang != "en" && lang != "ru" && lang != "hy") || strings.TrimSpace(name) == "" {
+			if !ok || (purpose != "booking_created" && purpose != "booking_changed" && purpose != "booking_cancelled" && purpose != "review_request") || (lang != "en" && lang != "ru" && lang != "hy") || strings.TrimSpace(name) == "" {
 				errs = append(errs, errors.New("invalid approved booking template configuration"))
 			}
 		}

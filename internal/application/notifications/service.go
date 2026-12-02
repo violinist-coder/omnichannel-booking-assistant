@@ -68,6 +68,7 @@ type Entry struct {
 	UpdatedAt           time.Time               `firestore:"updated_at"`
 	SessionCiphertext   []byte                  `firestore:"session_ciphertext,omitempty"`
 	NextLookupAt        time.Time               `firestore:"next_lookup_at,omitempty"`
+	ReviewRetries       int                     `firestore:"review_retries,omitempty"`
 	ProviderState       string                  `firestore:"provider_state,omitempty"`
 	SMSFailureAlertedAt time.Time               `firestore:"sms_failure_alerted_at,omitempty"`
 	CalendarID          string                  `firestore:"calendar_id,omitempty"`
@@ -114,6 +115,7 @@ type Service struct {
 	SMSReady               bool
 	SMSPermissionSince     time.Time
 	ManualPermissionSince  time.Time
+	ReviewRequestsSince    time.Time
 	SMSStatus              func(context.Context, Notice) (string, error)
 	// A true rejection flag proves the staff alert was not accepted. Ambiguous
 	// failures preserve the durable alert reservation and must not be repeated.
@@ -168,7 +170,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	}
 	recoveryErr := unroutedErr
 	for _, row := range entries {
-		if row.Kind != "event" || row.LeaseUntil.After(s.now()) {
+		if row.Kind != "event" || row.LeaseUntil.After(s.now()) || row.NextLookupAt.After(s.now()) {
 			continue
 		}
 		// Cloud Tasks already retries delivery. One recovery task per hour bounds
@@ -224,6 +226,12 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 			return nil
 		})
 	}()
+	if row.NextLookupAt.After(now) {
+		if row.Notice.Purpose == ReviewRequest {
+			return s.scheduleReview(ctx, id, row.NextLookupAt)
+		}
+		return s.Scheduler.ScheduleNotification(ctx, Key("native", id+":review-due"), id, row.NextLookupAt)
+	}
 	if row.State == "pending" {
 		snap, readErr := s.Reader.ReadNativeBooking(ctx, row.Event.RecordID)
 		if readErr != nil {
@@ -233,6 +241,9 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 				return s.finish(ctx, key, owner, "record_unavailable")
 			}
 			return readErr
+		}
+		if err := s.queueReviewRequest(ctx, row.Event.RecordID, snap); err != nil {
+			return err
 		}
 		_, ownedErr := s.Owned.FindBooking(ctx, row.Event.RecordID)
 		if ownedErr != nil && !errors.Is(ownedErr, booking.ErrNotFound) {
@@ -308,7 +319,10 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 	if fingerprint(latest) != row.Notice.Fingerprint {
 		return s.finish(ctx, key, owner, "superseded")
 	}
-	if latest.Booking.Status != booking.StatusCancelled && !latest.Booking.StartsAt.After(s.now()) {
+	if row.Notice.Purpose == ReviewRequest && !s.reviewEligible(latest) {
+		return s.finish(ctx, key, owner, "review_ineligible_or_expired")
+	}
+	if row.Notice.Purpose != ReviewRequest && latest.Booking.Status != booking.StatusCancelled && !latest.Booking.StartsAt.After(s.now()) {
 		return s.finish(ctx, key, owner, "appointment_started")
 	}
 	if row.Notice.Purpose == BookingReminder && (s.now().Sub(row.Event.ReceivedAt) > 15*time.Minute || latest.Booking.Status == booking.StatusCancelled) {
@@ -428,6 +442,11 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 	}
 	deliveryKey := Key("delivery", row.Event.RecordID+":"+row.Event.ID)
 	for i, target := range targets {
+		if row.Notice.Purpose == ReviewRequest {
+			if held, err := s.holdReviewOutsideWindow(ctx, id, key, owner, latest); held || err != nil {
+				return err
+			}
+		}
 		route := string(target.Channel)
 		if target.StudioAccount {
 			route = "telegram_account"
@@ -475,7 +494,14 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 		}
 		// Once this intent is durable, a timeout is ambiguous and is never repeated.
 		rejected, sendErr := s.Sender.SendNotification(ctx, target, row.Notice, lang)
-		if row.Notice.Purpose != BookingReminder && (sendErr == nil || !rejected) {
+		var retry *RetryAfterError
+		if row.Notice.Purpose == ReviewRequest && target.StudioAccount && rejected && errors.As(sendErr, &retry) {
+			deferred, retryErr := s.deferReview(ctx, id, key, deliveryKey, owner, retry.After, targets[i+1:])
+			if deferred || retryErr != nil {
+				return retryErr
+			}
+		}
+		if row.Notice.Purpose != BookingReminder && row.Notice.Purpose != ReviewRequest && (sendErr == nil || !rejected) {
 			recordKey := Key("record", row.Event.RecordID)
 			if err := s.Repo.TransactNotifications(ctx, []string{recordKey}, func(rows map[string]*Entry) error {
 				if rows[recordKey].CalendarPhone == phone {

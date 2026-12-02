@@ -1,11 +1,11 @@
-# Everything git ignores, plus the things a container build has no use for.
-.git
-.github
-.gitignore
-.gitattributes
-bin/
-docs/
-deployments/
-*.md
-.env
-.env.local
+# Only upload the Go build context. A checkout can also contain local
+# credentials, release archives, and the studio's separate website.
+*
+!Dockerfile
+!.dockerignore
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**

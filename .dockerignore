@@ -1,11 +1,8 @@
-.git
-.github
-.gitignore
-.env
-.env.local
-bin/
-Dockerfile
-.dockerignore
-docker-compose.yml
-README.md
-*.md
+# Keep the container build context limited to the Go source.
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**

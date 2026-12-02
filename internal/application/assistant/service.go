@@ -655,12 +655,20 @@ func (s *Service) Handle(ctx context.Context, msg messaging.Envelope) (resultErr
 	if sess.offering != offerNavigation {
 		text = withoutRedundantChoiceLines(text, choices)
 	}
+	presentedChoices := sess.presentedChoices(text)
+	text = publicBotWording(text, sess.language)
+	for i := range choices {
+		choices[i].Label = publicBotWording(choices[i].Label, sess.language)
+	}
+	for i := range presentedChoices {
+		presentedChoices[i] = publicBotWording(presentedChoices[i], sess.language)
+	}
 	reply := msg.Reply(text).WithChoices(choices).WithLinks(sess.finalLinks)
+	reply.Language = string(sess.language)
 	reply.RequestOwnContact = sess.requestContact
 	if len(reply.Choices) > 0 {
 		reply.ChoiceToken = id.New()
 	}
-	presentedChoices := sess.presentedChoices(text)
 	if err := s.checkExternalReply(turnCtx, conv); err != nil {
 		if errors.Is(context.Cause(turnCtx), errTurnSuperseded) {
 			return completeSuperseded("checking_staff_reply")
@@ -932,6 +940,9 @@ func (s *Service) reply(
 	selectedPresentedChoice bool,
 ) (string, error) {
 	conv, cust := sess.conv, sess.customer
+	if text, ok := studioPolicyReply(sess, msg.Content.Text); ok {
+		return text, nil
+	}
 	if strings.TrimSpace(msg.Content.Text) == "/language" {
 		sess.present("English · /language en", "Русский · /language ru", "Հայերեն · /language hy")
 		return "English / Русский / Հայերեն", nil
