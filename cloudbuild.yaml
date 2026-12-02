@@ -139,4 +139,4 @@ options:
   # The allowance is shared by billing account and is not a spending cap.
   machineType: E2_STANDARD_2
 
-timeout: 1200s
+timeout: 1800s
