@@ -74,6 +74,7 @@ func openNotifications(ctx context.Context, cfg config.Config, store appStore, r
 	}
 	service := &notifications.Service{Repo: repo, Scheduler: scheduler, Reader: reader, Owned: store, Sender: nativeNotificationSender{tg: tg, wa: wa, account: account, sms: sms, store: store, logger: logger, location: cfg.Altegio.Location, renderer: newAppointmentMessages(cfg), bookingURL: cfg.BusinessProfile.BookingURL, websiteURL: cfg.BusinessProfile.WebsiteURL}, ActivatedAt: cfg.Notifications.ActivatedAt, WhatsAppTemplates: templates, TelegramAccount: account != nil, BookingPermissionSince: cfg.Notifications.BookingPermissionSince, NativeLanguage: cfg.Notifications.NativeLanguage, SMSReady: sms != nil, SMSPermissionSince: cfg.Notifications.SMSPermissionSince}
 	service.ManualPermissionSince = cfg.Notifications.ManualPermissionSince
+	service.ReviewRequestsSince = cfg.Notifications.ReviewRequestsSince
 	if sms != nil {
 		service.SMSStatus = func(ctx context.Context, notice notifications.Notice) (string, error) {
 			phone, err := customer.NormalizePhone(notice.Snapshot.Phone)
@@ -279,13 +280,28 @@ func (s nativeNotificationSender) SendNotification(ctx context.Context, target n
 	started := time.Now()
 	defer func() {
 		if s.logger != nil {
-			s.logger.InfoContext(ctx, "booking notification provider attempt", "event_id", notice.ID, "channel", target.Channel, "studio_account", target.StudioAccount, "accepted", sendError == nil, "rejected", sendRejected, "duration_ms", time.Since(started).Milliseconds())
+			logger := s.logger
+			var retry *notifications.RetryAfterError
+			var refusal telegramaccount.RejectionReason
+			if errors.As(sendError, &retry) {
+				logger = logger.With("reason", retry.Reason, "retry_after_seconds", int64(retry.After.Seconds()))
+			} else if errors.As(sendError, &refusal) {
+				logger = logger.With("reason", string(refusal))
+			}
+			logger.InfoContext(ctx, "booking notification provider attempt", "event_id", notice.ID, "purpose", notice.Purpose, "channel", target.Channel, "studio_account", target.StudioAccount, "accepted", sendError == nil, "rejected", sendRejected, "duration_ms", time.Since(started).Milliseconds())
 		}
 	}()
 	lang = string(appointmentmessage.ParseLanguage(lang))
+	if notice.Purpose == notifications.ReviewRequest {
+		return s.sendReviewRequest(ctx, target, notice, lang)
+	}
 	b := notice.Snapshot.Booking
+	b.ServiceNames = append([]string(nil), b.ServiceNames...)
+	for i := range b.ServiceNames {
+		b.ServiceNames[i] = appointmentmessage.BotWording(b.ServiceNames[i], appointmentmessage.Language(lang))
+	}
 	calendarURL := ""
-	if repo, ok := s.store.(notifications.Repository); ok && notice.Purpose != notifications.BookingCancelled {
+	if repo, ok := s.store.(notifications.Repository); ok && target.Channel != notifications.SMS && notice.Purpose != notifications.BookingCancelled {
 		row, err := repo.GetNotification(ctx, notifications.Key("record", b.ExternalID))
 		if err != nil {
 			return true, err
@@ -304,6 +320,8 @@ func (s nativeNotificationSender) SendNotification(ctx context.Context, target n
 	if notice.Purpose == notifications.BookingReminder {
 		title = map[string]string{"en": "Appointment reminder", "ru": "Напоминание о записи", "hy": "Այցի հիշեցում"}[lang]
 	}
+	messageLanguage := appointmentmessage.Language(lang)
+	appointment := appointmentmessage.Appointment{CustomerName: b.CustomerName, StartsAt: b.StartsAt, Service: strings.Join(b.ServiceNames, ", "), Specialist: b.StaffName, Reference: b.ExternalID, CalendarURL: calendarURL}
 	if target.Channel == notifications.SMS {
 		if s.sms == nil {
 			return true, errors.New("SMS unavailable")
@@ -314,8 +332,12 @@ func (s nativeNotificationSender) SendNotification(ctx context.Context, target n
 		if notice.Purpose != notifications.BookingCancelled && b.StartsAt.Before(validUntil) {
 			validUntil = b.StartsAt
 		}
+		renderSMS := s.renderer.SMS
+		if notice.Purpose == notifications.BookingCreated {
+			renderSMS = s.renderer.ConfirmationSMS
+		}
 		_, err := s.sms.Send(ctx, smsgate.Message{ID: nativeSMSMessageID(notice.ID, target.Address), Phone: target.Address,
-			Text:       s.renderer.SMS(title, appointmentmessage.Appointment{StartsAt: b.StartsAt, Service: strings.Join(b.ServiceNames, ", "), Specialist: b.StaffName, Reference: b.ExternalID, CalendarURL: calendarURL}, appointmentmessage.Language(lang)),
+			Text:       renderSMS(title, appointment, messageLanguage),
 			ValidUntil: validUntil, Priority: 0})
 		return errors.Is(err, smsgate.ErrRejected), err
 	}
@@ -336,10 +358,16 @@ func (s nativeNotificationSender) SendNotification(ctx context.Context, target n
 			err := sender.SendReminderWithReference(ctx, messaging.Outgoing{Provider: messaging.ProviderWhatsApp, ExternalThreadID: target.Address}, lang, b, calendarURL, "native-booking:"+notice.ID)
 			return errors.Is(err, meta.ErrRejected), err
 		}
+		if notice.Purpose == notifications.BookingCreated {
+			stop := ". "
+			if messageLanguage == appointmentmessage.Armenian {
+				stop = "։ "
+			}
+			title += stop + appointmentmessage.ParkingNotice(messageLanguage)
+		}
 		err := s.wa.SendBookingTemplateWithReference(ctx, target.Address, target.TemplateID, lang, []string{title, when, details}, "native-booking:"+notice.ID)
 		return errors.Is(err, meta.ErrRejected), err
 	}
-	appointment := appointmentmessage.Appointment{CustomerName: b.CustomerName, StartsAt: b.StartsAt, Service: strings.Join(b.ServiceNames, ", "), Specialist: b.StaffName, Reference: b.ExternalID, CalendarURL: calendarURL}
 	render := s.renderer.Confirmation
 	switch notice.Purpose {
 	case notifications.BookingChanged:
@@ -349,10 +377,10 @@ func (s nativeNotificationSender) SendNotification(ctx context.Context, target n
 	case notifications.BookingReminder:
 		render = s.renderer.Reminder
 	}
-	text := render(appointmentmessage.Language(lang), appointment)
+	text := render(messageLanguage, appointment)
 	msg := messaging.Outgoing{Provider: messaging.ProviderTelegram, ExternalThreadID: target.Address, Text: text}
 	labels := map[string][]string{"hy": {"Առցանց ամրագրում", "Կայք և հասցե"}, "ru": {"Онлайн-запись", "Сайт и адрес"}, "en": {"Book online", "Website & directions"}}[lang]
-	links := s.renderer.Links(appointmentmessage.Language(lang), appointment)
+	links := s.renderer.Links(messageLanguage, appointment)
 	links = append(links, messaging.Link{Label: labels[0], URL: s.bookingURL}, messaging.Link{Label: labels[1], URL: s.websiteURL})
 	msg = msg.WithLinks(links)
 	if target.StudioAccount {

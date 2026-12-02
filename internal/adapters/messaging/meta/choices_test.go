@@ -99,3 +99,62 @@ func TestWhatsAppNativeChoiceLimits(t *testing.T) {
 		t.Fatal("three choices should be direct reply buttons")
 	}
 }
+
+func TestWhatsAppMenuInstructionMatchesTheListButton(t *testing.T) {
+	msg := messaging.Outgoing{ChoiceToken: "nonce", Text: strings.Repeat("ա", 1010)}
+	for _, label := range []string{"One", "Two", "Three", "Four"} {
+		msg.Choices = append(msg.Choices, messaging.Choice{Label: label})
+	}
+	for _, tc := range []struct{ lang, button, instruction string }{
+		{"ru-RU", "Меню", "Пожалуйста, нажмите кнопку «Меню» под этим сообщением и выберите нужный пункт."},
+		{"hy", "Մենյու", "Խնդրում ենք սեղմել այս հաղորդագրության տակ գտնվող «Մենյու» կոճակը և ընտրել ցանկալի տարբերակը։"},
+		{"en", "Menu", "Please tap the Menu button below this message and choose an option."},
+		{"", "Menu", "Please tap the Menu button below this message and choose an option."},
+	} {
+		msg.Language = tc.lang
+		payload, preceding := whatsAppInteractive(msg)
+		interactive := payload.(map[string]any)["interactive"].(map[string]any)
+		body := interactive["body"].(map[string]string)["text"]
+		button := interactive["action"].(map[string]any)["button"]
+		if button != tc.button || body != tc.instruction || interactive["type"] != "list" {
+			t.Fatalf("%q: button %q, body %q", tc.lang, button, body)
+		}
+		if strings.TrimRight(strings.Join(preceding, ""), "\n") != msg.Text {
+			t.Fatal("original text lost while fitting the menu instruction")
+		}
+	}
+	msg.Text = "Choose"
+	msg.Choices = msg.Choices[:3]
+	payload, _ := whatsAppInteractive(msg)
+	interactive := payload.(map[string]any)["interactive"].(map[string]any)
+	if interactive["type"] != "button" || interactive["body"].(map[string]string)["text"] != msg.Text {
+		t.Fatal("Menu instruction shown beside direct reply buttons")
+	}
+}
+
+func TestWhatsAppUnrenderableChoicesRemainAvailableInText(t *testing.T) {
+	var sent struct {
+		Type string
+		Text struct{ Body string }
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client, err := NewClient("token", "123", WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := messaging.Outgoing{Provider: messaging.ProviderWhatsApp, ExternalThreadID: "user", ChoiceToken: "nonce", Language: "ru", Text: "Выберите услугу"}
+	label := strings.Repeat("Массаж ", 30)
+	msg.Choices = []messaging.Choice{{Label: label}}
+	if err := client.Send(t.Context(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Type != "text" || sent.Text.Body != msg.Text+"\n• "+label {
+		t.Fatalf("unexpected plain-text fallback: %+v", sent)
+	}
+}

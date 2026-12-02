@@ -56,6 +56,15 @@ func (t LocalizedText) In(lang Language) string {
 	}
 }
 
+// ParkingNotice is the studio's availability note for new bookings.
+func ParkingNotice(lang Language) string {
+	return LocalizedText{
+		English:  "Parking is available at the studio. Please call us before you arrive so we can open the gate for you.",
+		Armenian: "Ստուդիան ունի կայանատեղի։ Խնդրում ենք նախքան ժամանելը զանգահարել մեզ, որպեսզի բացենք ուղեփակոցը։",
+		Russian:  "У нас есть парковка. Пожалуйста, позвоните нам перед приездом — мы откроем для вас шлагбаум.",
+	}.In(lang)
+}
+
 // Business contains only customer-facing visit information. Every field is
 // optional. Empty fields disappear from messages, so deployment configuration
 // remains the authority for address, preparation and facilities.
@@ -285,7 +294,7 @@ func (r Renderer) render(lang Language, appointment Appointment, status string) 
 		"📅 " + words.date + ": " + when.Format("02.01.2006"),
 		"🕒 " + words.time + ": " + when.Format("15:04") + " · " + location.String(),
 	}
-	if service := inline(appointment.Service); service != "" {
+	if service := inline(BotWording(appointment.Service, lang)); service != "" {
 		details = append(details, "🌿 "+words.service+": "+service)
 	}
 	if specialist := inline(appointment.Specialist); specialist != "" {
@@ -311,6 +320,9 @@ func (r Renderer) render(lang Language, appointment Appointment, status string) 
 	}
 	if address := r.business.Address.In(lang); address != "" {
 		sections = append(sections, "📍 "+address)
+	}
+	if status == "confirmed" {
+		sections = append(sections, ParkingNotice(lang))
 	}
 	if phone := inline(r.business.Phone); phone != "" {
 		sections = append(sections, "☎️ "+phone)

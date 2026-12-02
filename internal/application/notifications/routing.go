@@ -25,6 +25,7 @@ const (
 	BookingChanged   Purpose = "booking_changed"
 	BookingCancelled Purpose = "booking_cancelled"
 	BookingReminder  Purpose = "booking_reminder"
+	ReviewRequest    Purpose = "review_request"
 	Verification     Purpose = "verification"
 )
 
@@ -61,7 +62,7 @@ type Target struct {
 
 func Plan(policy Policy, recipient Recipient, purpose Purpose) ([]Target, error) {
 	switch purpose {
-	case BookingCreated, BookingChanged, BookingCancelled, BookingReminder, Verification:
+	case BookingCreated, BookingChanged, BookingCancelled, BookingReminder, ReviewRequest, Verification:
 	default:
 		return nil, errors.New("notifications: unsupported purpose")
 	}
@@ -107,7 +108,7 @@ func Plan(policy Policy, recipient Recipient, purpose Purpose) ([]Target, error)
 			}
 		}
 	}
-	if policy.Enabled[SMS] {
+	if policy.Enabled[SMS] && purpose != ReviewRequest {
 		targets = append(targets, Target{Channel: SMS, Address: phone})
 	}
 	return targets, nil

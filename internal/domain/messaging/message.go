@@ -171,6 +171,8 @@ type Outgoing struct {
 	ExternalThreadID string
 
 	Text string
+	// Language selects the labels and instructions for native message controls.
+	Language string
 
 	// Choices are options to offer as buttons. A channel that cannot render
 	// them ignores the field: the reply text names the options either way, so
@@ -251,6 +253,7 @@ func (e Envelope) Reply(text string) Outgoing {
 	return Outgoing{
 		Provider:         e.Provider,
 		ExternalThreadID: e.ExternalThreadID,
+		Language:         e.Sender.Language,
 		Text:             text,
 	}
 }

@@ -71,6 +71,25 @@ func TestVisitLinksPrioritizeCalendarAndBothMaps(t *testing.T) {
 	}
 }
 
+func TestOnlyConfirmationsMentionParkingWithoutADirectionsLink(t *testing.T) {
+	r := New(Business{}, time.UTC)
+	a := Appointment{StartsAt: time.Now()}
+	for lang, note := range map[Language]string{
+		English:  "Parking is available at the studio. Please call us before you arrive so we can open the gate for you.",
+		Armenian: "Ստուդիան ունի կայանատեղի։ Խնդրում ենք նախքան ժամանելը զանգահարել մեզ, որպեսզի բացենք ուղեփակոցը։",
+		Russian:  "У нас есть парковка. Пожалуйста, позвоните нам перед приездом — мы откроем для вас шлагбаум.",
+	} {
+		if got := r.Confirmation(lang, a); strings.Count(got, note) != 1 {
+			t.Errorf("%s confirmation should include %q once: %s", lang, note, got)
+		}
+		for _, other := range []string{r.Reminder(lang, a), r.Changed(lang, a), r.Cancelled(lang, a)} {
+			if strings.Contains(other, note) {
+				t.Errorf("%s parking notice in an unrelated update: %s", lang, other)
+			}
+		}
+	}
+}
+
 func TestReminderUsesEachLanguageAndOmitsMissingCatalogueNames(t *testing.T) {
 	renderer := New(Business{
 		Preparation: LocalizedText{

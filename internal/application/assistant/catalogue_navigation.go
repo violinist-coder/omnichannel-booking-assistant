@@ -56,6 +56,7 @@ func (s *Service) navigateCatalogue(ctx context.Context, sess *session, input st
 		sess.offerFixed(offerHelp)
 		return catalogueSpeak(sess.language).unavailable, true
 	}
+	input = canonicalCatalogueInput(services, sess.conv.CatalogueCategory, input, sess.language)
 	c := sess.conv
 	recognized := root || input == n.back || input == n.next || input == n.previous || (input == n.book && c.CatalogueServiceID != "")
 	for _, service := range services {

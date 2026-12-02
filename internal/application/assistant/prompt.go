@@ -90,6 +90,7 @@ func (s *Service) instructions(cust customer.Customer, currentLanguage language,
 	}
 	b.WriteString("Use the configured public studio facts to answer visit questions directly. " +
 		"A missing fact is unknown, not permission to invent it.\n\n")
+	b.WriteString(studioFacts + "\n")
 
 	if cust.Name != "" {
 		fmt.Fprintf(&b, "The customer's known booking name is %s. Do not ask for it again unless they ask to change it.\n", cust.Name)

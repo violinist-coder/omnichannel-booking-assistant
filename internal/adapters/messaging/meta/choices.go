@@ -59,7 +59,22 @@ func quickReplies(msg messaging.Outgoing) []quickReply {
 	return result
 }
 
-func whatsAppInteractive(msg messaging.Outgoing) any {
+func whatsAppMenu(language string) (button, instruction string) {
+	if i := strings.IndexAny(language, "-_"); i >= 0 {
+		language = language[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "ru":
+		return "Меню", "Пожалуйста, нажмите кнопку «Меню» под этим сообщением и выберите нужный пункт."
+	case "hy":
+		return "Մենյու", "Խնդրում ենք սեղմել այս հաղորդագրության տակ գտնվող «Մենյու» կոճակը և ընտրել ցանկալի տարբերակը։"
+	default:
+		return "Menu", "Please tap the Menu button below this message and choose an option."
+	}
+}
+
+// The final interactive message carries both the instruction and its button.
+func whatsAppInteractive(msg messaging.Outgoing) (payload any, preceding []string) {
 	type row struct {
 		ID          string `json:"id"`
 		Title       string `json:"title"`
@@ -79,10 +94,9 @@ func whatsAppInteractive(msg messaging.Outgoing) any {
 		rows = append(rows, row{payload, choiceTitle(choice.Label, 24), ""})
 	}
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
-	interactive := map[string]any{"type": "list", "body": map[string]string{"text": msg.Text},
-		"action": map[string]any{"button": "Menu", "sections": []any{map[string]any{"rows": rows}}}}
+	interactive := map[string]any{}
 	// Three or fewer short choices can be answered directly in the chat.
 	if len(rows) <= 3 {
 		var buttons []any
@@ -91,8 +105,15 @@ func whatsAppInteractive(msg messaging.Outgoing) any {
 		}
 		interactive["type"] = "button"
 		interactive["action"] = map[string]any{"buttons": buttons}
+	} else {
+		button, instruction := whatsAppMenu(msg.Language)
+		interactive["type"] = "list"
+		interactive["action"] = map[string]any{"button": button, "sections": []any{map[string]any{"rows": rows}}}
+		msg.Text += "\n\n" + instruction
 	}
-	return map[string]any{"messaging_product": "whatsapp", "recipient_type": "individual", "to": msg.ExternalThreadID, "type": "interactive", "interactive": interactive}
+	chunks := textChunks(msg.Text, 1024)
+	interactive["body"] = map[string]string{"text": chunks[len(chunks)-1]}
+	return map[string]any{"messaging_product": "whatsapp", "recipient_type": "individual", "to": msg.ExternalThreadID, "type": "interactive", "interactive": interactive}, chunks[:len(chunks)-1]
 }
 
 // Split on a line boundary when possible. Never split UTF-8 bytes or drop

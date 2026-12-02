@@ -35,7 +35,7 @@ func TestMidConversationCategoriesCannotBeReducedToThree(t *testing.T) {
 	}
 	labels := labelsOf(sender.sent[0].Choices)
 	for _, category := range categoriesOf(calendar.services) {
-		if !slices.Contains(labels, category.Name) {
+		if !slices.Contains(labels, publicBotWording(category.Name, languageEnglish)) {
 			t.Fatalf("missing category %q: %v", category.Name, labels)
 		}
 	}

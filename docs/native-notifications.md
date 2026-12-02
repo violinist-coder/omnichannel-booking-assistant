@@ -53,8 +53,10 @@ cutoff. Earlier form bookings are not enrolled into SMS. Staff can separately
 record a client's booking-update request with `/notification_allow`; a global
 `/notification_block` withdrawal wins over the form request.
 
-SMS contains the local date/time, treatment, specialist, address and callback
-number, capped at 201 UTF-16 units (at most three Unicode SMS parts). Each send
+Booking confirmations use plain SMS. They include the customer's name and
+specialist when available, the Yerevan date and time, the studio address and
+parking instructions. Calendar and management links belong in messenger replies.
+Each send
 pins the work device and SIM, uses a stable 32-character provider ID, requests
 delivery reports, and expires after 15 minutes or at the appointment start,
 whichever comes first. No uncertain send is retried. `accepted_sms` means queued
