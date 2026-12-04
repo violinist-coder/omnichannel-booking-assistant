@@ -4,9 +4,10 @@ from unittest.mock import MagicMock, patch
 import release
 
 
-OLD = "booking-old"
-CANDIDATE = "booking-r0123456789"
-TAG = "candidate-abcdef0-0123456789"
+SERVICE = "omnichannel-booking-assistant"
+OLD = f"{SERVICE}-old"
+CANDIDATE = f"{SERVICE}-r0123456789"
+TAG = "probe-0123456789"
 COMMIT = "abcdef0" * 5 + "12345"
 BUILD = "01234567-89ab-4321-8765-0123456789ab"
 
@@ -30,7 +31,7 @@ def snapshot(generation="12", old_percent=100):
 
 class ReleaseTests(unittest.TestCase):
     def execute(self, run):
-        release.deploy(run, "project", "region", "booking", "owner/repo", COMMIT, BUILD, "registry/image")
+        release.deploy(run, "project", "region", SERVICE, "owner/repo", COMMIT, BUILD, "registry/image")
 
     @patch("release.require_tip")
     @patch("release.probe_candidate")
@@ -48,6 +49,8 @@ class ReleaseTests(unittest.TestCase):
         run.remove_probe_tag.assert_not_called()
         deploy.assert_called_once()
         self.assertIn("--no-traffic", deploy.call_args.args[0])
+        self.assertIn(f"--tag={TAG}", deploy.call_args.args[0])
+        self.assertLessEqual(len(SERVICE) + len(TAG), 46)
         self.assertEqual(run.set_traffic.call_args.args, (ready, [
             {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", "revision": OLD, "tag": "staff-preview"},
             {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", "revision": CANDIDATE, "percent": 100},
