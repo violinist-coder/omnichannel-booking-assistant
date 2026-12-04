@@ -56,16 +56,24 @@ steps:
         go vet ./...
         go test ./... -race -count=1
         go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        # Reuse this Go container's downloaded modules and compilation cache.
+        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$SHORT_SHA" \
+          -o .release-build/gateway ./cmd/gateway
 
   - id: build
     name: gcr.io/cloud-builders/docker
+    entrypoint: bash
     args:
-      - build
-      - --build-arg
-      - VERSION=$SHORT_SHA
-      - --tag
-      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$COMMIT_SHA
-      - .
+      - -ceu
+      - |
+        image="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$COMMIT_SHA"
+        docker build --tag "$$image" --file - .release-build <<'DOCKERFILE'
+        FROM gcr.io/distroless/static-debian12:nonroot
+        COPY gateway /gateway
+        EXPOSE 8080
+        USER nonroot:nonroot
+        ENTRYPOINT ["/gateway"]
+        DOCKERFILE
 
   - id: push
     name: gcr.io/cloud-builders/docker
