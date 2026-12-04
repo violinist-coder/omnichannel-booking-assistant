@@ -108,8 +108,7 @@ steps:
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  # Only E2_STANDARD_2 in the default pool is eligible for free build minutes.
-  # The allowance is shared by billing account and is not a spending cap.
-  machineType: E2_STANDARD_2
+  # Use the eight-vCPU worker for faster test and compile steps.
+  machineType: E2_HIGHCPU_8
 
 timeout: 1800s
