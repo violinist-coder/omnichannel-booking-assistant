@@ -53,8 +53,9 @@ steps:
           echo "$$unformatted"
           exit 1
         fi
-        go vet ./...
-        go test ./... -race -count=1
+        # Vet the race build so the tests reuse its compilation cache.
+        go vet -race ./...
+        go test -race -vet=off -count=1 ./...
         go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
         # Reuse this Go container's downloaded modules and compilation cache.
         CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$SHORT_SHA" \
@@ -108,7 +109,8 @@ steps:
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  # Use the eight-vCPU worker for faster test and compile steps.
-  machineType: E2_HIGHCPU_8
+  # Default-pool E2_STANDARD_2 qualifies for the monthly build allowance.
+  # The allowance is shared across the billing account.
+  machineType: E2_STANDARD_2
 
 timeout: 1800s

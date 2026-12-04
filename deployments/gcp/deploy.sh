@@ -114,13 +114,18 @@ if ! gcloud tasks queues describe "${REMINDER_QUEUE}" --location "${REGION}" >/d
     --quiet
 fi
 
-# put_secret writes a value to Secret Manager, creating the secret on first use
-# and adding a version on every run. Values arrive from the environment and are
-# never echoed.
+# put_secret creates a version only when the supplied value differs or the
+# latest version cannot be read. Both values are compared without logging them.
 put_secret() {
   local name="$1" value="$2"
 
-  if ! gcloud secrets describe "${name}" >/dev/null 2>&1; then
+  if gcloud secrets describe "${name}" >/dev/null 2>&1; then
+    if gcloud secrets versions access latest --secret="${name}" --out-file=/dev/stdout 2>/dev/null |
+      cmp -s - <(printf '%s' "${value}"); then
+      echo "  reused latest version of ${name}"
+      return
+    fi
+  else
     gcloud secrets create "${name}" --replication-policy=automatic --quiet
   fi
   printf '%s' "${value}" | gcloud secrets versions add "${name}" --data-file=- --quiet >/dev/null
