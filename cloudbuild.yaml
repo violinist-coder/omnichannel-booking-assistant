@@ -9,7 +9,7 @@ substitutions:
   _REGION: europe-west1
   _REPOSITORY: cloud-run-source-deploy
   _SERVICE: omnichannel-booking-assistant
-  _RELEASE_REPO: violinist-coder/omnichannel-booking-assistant
+  _RELEASE_REPO: violinist-vibecoder/omnichannel-booking-assistant
 
 steps:
   - id: start-firestore
@@ -89,10 +89,13 @@ steps:
       - RELEASE_BUILD_ID=$BUILD_ID
       - RELEASE_REGISTRY=${_REPOSITORY}
       - PYTHONDONTWRITEBYTECODE=1
+      # The Cloud SDK's bundled Python needs the Debian image's CA bundle.
+      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     args:
       - -ceu
       - |
-        python="$$(gcloud info --format='value(basic.python_location)')"
+        test -s "$SSL_CERT_FILE"
+        python="$(gcloud info --format='value(basic.python_location)')"
         "$$python" -m unittest discover -s deployments/gcp -p 'test_*.py'
         "$$python" deployments/gcp/release.py
 
