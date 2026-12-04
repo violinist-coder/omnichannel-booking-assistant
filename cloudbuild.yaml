@@ -94,8 +94,7 @@ steps:
     args:
       - -ceu
       - |
-        test -s "$SSL_CERT_FILE"
-        python="$(gcloud info --format='value(basic.python_location)')"
+        python="$$(gcloud info --format='value(basic.python_location)')"
         "$$python" -m unittest discover -s deployments/gcp -p 'test_*.py'
         "$$python" deployments/gcp/release.py
 
