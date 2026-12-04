@@ -122,7 +122,7 @@ def deploy(run, project, region, service, repository, commit, build_id, image):
     version = commit[:7]
     nonce = build_id.replace("-", "")[:10]
     candidate = f"{service}-r{nonce}"
-    tag = f"candidate-{version}-{nonce}"
+    tag = f"probe-{nonce}"
     require_tip(repository, commit)
     initial = run.read()
     if initial.get("reconciling"):
